@@ -33,8 +33,6 @@ def numero(valor):
     try:
         if valor is None or pd.isna(valor) or isinstance(valor, bool):
             return None
-        if isinstance(valor, (int, float, Decimal)):
-            return Decimal(str(valor))
         limpio = texto(valor).replace("$", "").replace(",", "")
         if not re.fullmatch(r"-?\d+(\.\d+)?", limpio):
             return None
@@ -47,8 +45,14 @@ def valor_excel(valor):
     return int(valor) if valor == valor.to_integral_value() else float(valor)
 
 
+def leer_excel(archivo, **kwargs):
+    # Calamine tolera archivos XLSX con atributos no admitidos por openpyxl,
+    # como customWidth dentro de sheetFormatPr.
+    return pd.read_excel(archivo, engine="calamine", **kwargs)
+
+
 def leer_aspel(archivo):
-    hoja = pd.read_excel(archivo, header=None, dtype=object)
+    hoja = leer_excel(archivo, header=None, dtype=object)
     encabezado = None
     productos = []
     ignoradas = 0
@@ -96,7 +100,7 @@ def leer_aspel(archivo):
 
 def sincronizar(archivo_aspel, archivo_catalogo):
     aspel, ignoradas = leer_aspel(archivo_aspel)
-    catalogo_df = pd.read_excel(
+    catalogo_df = leer_excel(
         archivo_catalogo, sheet_name="Productos", dtype=object
     )
 
@@ -109,15 +113,11 @@ def sincronizar(archivo_aspel, archivo_catalogo):
 
     existentes = defaultdict(list)
     for indice, producto in enumerate(catalogo):
-        clave = normalizar(producto["Descripción"])
-        if clave:
-            existentes[clave].append(indice)
+        existentes[normalizar(producto["Descripción"])].append(indice)
 
     grupos_aspel = defaultdict(list)
     for producto in aspel:
-        clave = normalizar(producto["descripcion"])
-        if clave:
-            grupos_aspel[clave].append(producto)
+        grupos_aspel[normalizar(producto["descripcion"])].append(producto)
 
     consecutivo = max(
         int(m.group(1))
@@ -155,15 +155,6 @@ def sincronizar(archivo_aspel, archivo_catalogo):
 
                 if precio_nuevo == 0:
                     ceros += 1
-                    cambios.append({
-                        "Tipo": "Precio cero omitido",
-                        "SKU": producto["SKU"],
-                        "Descripción": producto["Descripción"],
-                        "Clave Aspel": articulos[0]["codigo"],
-                        "Precio anterior": producto["Precio"],
-                        "Precio Aspel": 0,
-                        "Detalle": "Se conservó el precio del catálogo.",
-                    })
                 elif anterior != precio_nuevo:
                     cambios.append({
                         "Tipo": "Precio actualizado",
@@ -180,6 +171,7 @@ def sincronizar(archivo_aspel, archivo_catalogo):
                     sin_cambio += 1
             continue
 
+        # No agrega automáticamente descripciones repetidas en Aspel.
         if len(articulos) > 1:
             ambiguos += 1
             cambios.append({
@@ -211,9 +203,7 @@ def sincronizar(archivo_aspel, archivo_catalogo):
         nuevos += 1
         cambios.append({
             "Tipo": "Producto nuevo",
-            "SKU": sku,
-            "Descripción": nuevo["Descripción"],
-            "Clave Aspel": nuevo["Clave original"],
+            **{k: nuevo[k] for k in ["SKU", "Descripción", "Clave original"]},
             "Precio anterior": "",
             "Precio Aspel": nuevo["Precio"],
             "Detalle": "Revisar precio cero." if articulo["precio"] == 0 else "",
